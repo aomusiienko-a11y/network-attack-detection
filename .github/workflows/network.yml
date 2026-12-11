@@ -1,0 +1,71 @@
+name: Network Infrastructure Tests
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  network-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: |
+          mkdir -p logs/pcap
+          mkdir -p logs/suricata
+          mkdir -p reports
+
+      - name: Validate Docker Compose
+        run: docker compose config
+
+      - name: Build containers
+        run: docker compose build
+
+      - name: Start containers
+        run: docker compose up -d
+
+      - name: Check containers
+        run: docker compose ps
+
+      - name: Check monitoring tools
+        run: |
+          docker compose exec -T monitor suricata -V
+          docker compose exec -T monitor tcpdump --version
+
+      - name: Check target service
+        run: |
+          docker compose exec -T monitor \
+            curl --fail --retry 5 --retry-connrefused \
+            --max-time 5 http://172.30.20.30:8080/
+
+      - name: Save network configuration
+        run: |
+          docker network ls > reports/networks.txt
+          docker compose ps > reports/containers.txt
+          docker compose exec -T monitor \
+            ip addr > reports/ip-addresses.txt
+          docker compose exec -T monitor \
+            ip route > reports/routes.txt
+
+      - name: Save container logs
+        if: always()
+        run: docker compose logs > reports/docker.log
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: infrastructure-reports
+          path: reports/
+
+      - name: Stop containers
+        if: always()
+        run: docker compose down -v
