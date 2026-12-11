@@ -1,0 +1,1 @@
+alert http any any -> 172.30.20.30 8080 (msg:"LAB Security monitoring test"; http.uri; content:"/security-test"; priority:1; sid:1000010; rev:1;)
