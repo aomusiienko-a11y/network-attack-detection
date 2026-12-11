@@ -27,7 +27,7 @@ jobs:
       - name: Capture traffic
         run: |
           docker compose exec -T -d monitor \
-            tcpdump -i any -nn -U -s 0 \
+            tcpdump -i eth1 -y EN10MB -nn -U -s 0 \
             -w /logs/pcap/detection.pcap
           sleep 5
 
@@ -44,10 +44,8 @@ jobs:
       - name: Stop capture
         run: |
           sleep 3
-
           docker compose exec -T monitor \
             pkill -INT tcpdump
-
           sleep 2
 
           docker compose exec -T monitor \
@@ -56,7 +54,8 @@ jobs:
 
           cp logs/pcap/detection.pcap reports/
 
-          test -s reports/captured-packets.txt
+          grep -F "GET /security-test" \
+            reports/captured-packets.txt
 
       - name: Analyze traffic with Suricata
         run: |
