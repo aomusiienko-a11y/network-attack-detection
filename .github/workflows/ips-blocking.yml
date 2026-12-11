@@ -40,10 +40,21 @@ jobs:
             -k none \
             -l /logs/suricata
 
-          sleep 10
+          for attempt in $(seq 1 20); do
+            if grep -q "Engine started" \
+              logs/suricata/suricata.log 2>/dev/null \
+              && docker compose exec -T monitor \
+              cat /proc/net/netfilter/nfnetlink_queue \
+              | grep -Eq '^[[:space:]]*0[[:space:]]'
+            then
+              echo "Suricata IPS is ready"
+              exit 0
+            fi
+            sleep 1
+          done
 
-          docker compose exec -T monitor \
-            pgrep suricata
+          cat logs/suricata/suricata.log || true
+          exit 1
 
       - name: Enable packet inspection
         run: |
@@ -69,6 +80,8 @@ jobs:
       - name: Verify blocked traffic
         run: |
           for attempt in 1 2; do
+            start=$(date +%s%3N)
+
             if docker compose exec -T monitor curl \
               --max-time 5 \
               http://172.30.20.30:8080/security-test
@@ -76,7 +89,8 @@ jobs:
               echo "FAIL: Request was not blocked"
               exit 1
             else
-              echo "Attempt $attempt: Request rejected" \
+              end=$(date +%s%3N)
+              echo "Attempt $attempt: Request failed after $((end-start)) ms" \
                 | tee -a reports/blocking-results.txt
             fi
           done
@@ -86,10 +100,17 @@ jobs:
           sleep 3
           cp logs/suricata/eve.json reports/
 
-          jq -s -e 'any(.[]; 
+          jq -s -e 'any(.[];
             .alert.signature_id == 2000001 and
             .alert.action == "blocked")' \
             reports/eve.json
+
+      - name: Verify normal traffic after blocking
+        run: |
+          docker compose exec -T monitor curl \
+            --fail --max-time 10 \
+            http://172.30.20.30:8080/ \
+            | tee reports/after-blocking.txt
 
       - name: Collect diagnostics
         if: always()
