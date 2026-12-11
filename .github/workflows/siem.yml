@@ -53,6 +53,33 @@ jobs:
             http://grafana:3000/api/dashboards/uid/network-security' \
             > reports/dashboard.json
 
+      - name: Test log transmission
+        run: |
+          docker compose exec -T monitor \
+            python3 /lab/test_logging.py
+
+          docker compose exec -T monitor \
+            python3 /lab/send_logs.py \
+            --file /logs/suricata/test-events.json
+
+          docker compose exec -T monitor \
+            python3 /lab/analyze_alerts.py \
+            --file /logs/suricata/test-events.json \
+            > reports/alert-analysis.txt
+
+      - name: Verify stored events
+        run: |
+          docker compose exec -T monitor curl \
+            --fail -sS -G \
+            http://loki:3100/loki/api/v1/query_range \
+            --data-urlencode 'query={job="suricata",synthetic="true"}' \
+            --data-urlencode 'limit=10' \
+            > reports/loki-events.json
+
+          jq -e '.data.result | length > 0' \
+            reports/loki-events.json
+
+
       - name: Save logs
         if: always()
         run: docker compose logs > reports/services.log
