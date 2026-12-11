@@ -1,0 +1,81 @@
+name: IDS Detection Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+
+jobs:
+  detection-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: |
+          mkdir -p logs/pcap logs/suricata reports
+
+      - name: Start environment
+        run: docker compose up -d --build
+
+      - name: Capture traffic
+        run: |
+          docker compose exec -T -d monitor \
+            tcpdump -i any -nn -U -s 0 \
+            -w /logs/pcap/detection.pcap \
+            'tcp port 8080'
+          sleep 3
+
+      - name: Generate test requests
+        run: |
+          docker compose exec -T monitor curl \
+            --fail --retry 5 \
+            http://172.30.20.30:8080/
+
+          docker compose exec -T monitor curl \
+            --fail \
+            http://172.30.20.30:8080/security-test
+
+      - name: Stop capture
+        run: |
+          docker compose exec -T monitor pkill -INT tcpdump
+          sleep 2
+
+      - name: Analyze traffic with Suricata
+        run: |
+          docker compose exec -T monitor suricata \
+            -r /logs/pcap/detection.pcap \
+            -S /lab/test.rules \
+            -l /logs/suricata \
+            -k none
+
+      - name: Analyze alerts
+        run: |
+          docker compose exec -T monitor \
+            python3 /lab/analyze_alerts.py \
+            > reports/alert-analysis.txt
+
+          cp logs/suricata/eve.json reports/
+          cp logs/pcap/detection.pcap reports/
+
+      - name: Verify detection
+        run: |
+          jq -s -e 'any(.[]; .alert.signature_id == 1000010)' \
+            reports/eve.json
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: detection-reports
+          path: reports/
+
+      - name: Stop environment
+        if: always()
+        run: docker compose down -v
