@@ -1,0 +1,65 @@
+name: Network Traffic Monitoring
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+
+jobs:
+  traffic-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: mkdir -p logs/pcap reports
+
+      - name: Start environment
+        run: docker compose up -d --build
+
+      - name: Start packet capture
+        run: |
+          docker compose exec -T -d monitor \
+            tcpdump -i any -nn -U -s 0 \
+            -w /logs/pcap/traffic.pcap \
+            'host 172.30.20.30 and tcp port 8080'
+          sleep 3
+
+      - name: Generate normal HTTP traffic
+        run: |
+          docker compose exec -T monitor curl \
+            --fail --retry 5 \
+            http://172.30.20.30:8080/
+
+      - name: Stop packet capture
+        run: |
+          docker compose exec -T monitor \
+            pkill -INT tcpdump
+          sleep 2
+
+      - name: Analyze captured traffic
+        run: |
+          docker compose exec -T monitor \
+            bash /lab/analyze_traffic.sh \
+            > reports/traffic-analysis.txt
+
+          cp logs/pcap/traffic.pcap reports/
+
+          test -s reports/traffic.pcap
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: traffic-reports
+          path: reports/
+
+      - name: Stop environment
+        if: always()
+        run: docker compose down -v
