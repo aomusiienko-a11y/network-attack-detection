@@ -1,0 +1,108 @@
+name: Port Scan Detection Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+
+jobs:
+  scan-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: mkdir -p logs/pcap logs/suricata reports
+
+      - name: Start environment
+        run: docker compose up -d --build
+
+      - name: Capture network traffic
+        run: |
+          INTERFACE=$(docker compose exec -T monitor \
+            ip -o -4 addr show | \
+            awk '$4 ~ /^172\.30\.20\.20\// {print $2}')
+
+          test -n "$INTERFACE"
+
+          docker compose exec -T -d monitor \
+            tcpdump -i "$INTERFACE" -y EN10MB \
+            -nn -U -s 0 \
+            -w /logs/pcap/scan.pcap \
+            host 172.30.20.30
+
+          sleep 5
+
+      - name: Generate controlled test traffic
+        run: |
+          docker compose exec -T monitor python3 - <<'PY' \
+            | tee reports/scan-results.txt
+          import socket
+          import time
+
+          target = "172.30.20.30"
+
+          for port in range(8080, 8088):
+              with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                  sock.settimeout(0.5)
+                  result = sock.connect_ex((target, port))
+                  status = "OPEN" if result == 0 else "CLOSED OR FILTERED"
+                  print(f"{target}:{port} - {status}")
+              time.sleep(0.1)
+          PY
+
+      - name: Stop capture
+        run: |
+          sleep 2
+          docker compose exec -T monitor pkill -INT tcpdump
+          sleep 2
+
+          docker compose exec -T monitor \
+            tcpdump -nn -r /logs/pcap/scan.pcap \
+            > reports/captured-packets.txt
+
+          cp logs/pcap/scan.pcap reports/
+          test -s reports/captured-packets.txt
+
+      - name: Analyze traffic with Suricata
+        run: |
+          docker compose exec -T monitor suricata \
+            -r /logs/pcap/scan.pcap \
+            -S /lab/scan.rules \
+            -l /logs/suricata \
+            -k none
+
+          cp logs/suricata/eve.json reports/
+
+      - name: Verify scan detection
+        run: |
+          jq -s -e 'any(.[];
+            .alert.signature_id == 3000001)' \
+            reports/eve.json
+
+      - name: Analyze alerts
+        run: |
+          docker compose exec -T monitor \
+            python3 /lab/analyze_alerts.py \
+            > reports/alert-analysis.txt
+
+      - name: Collect diagnostics
+        if: always()
+        run: cp -r logs/suricata reports/ || true
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scan-reports
+          path: reports/
+
+      - name: Stop environment
+        if: always()
+        run: docker compose down -v
