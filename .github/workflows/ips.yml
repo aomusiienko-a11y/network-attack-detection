@@ -1,0 +1,64 @@
+name: IPS Configuration Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+
+jobs:
+  ips-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: |
+          mkdir -p logs/suricata reports
+
+      - name: Start environment
+        run: docker compose up -d --build
+
+      - name: Validate IPS rules
+        run: |
+          set -o pipefail
+
+          docker compose exec -T monitor suricata \
+            -T \
+            -c /etc/suricata/suricata.yaml \
+            -S /lab/ips.rules \
+            2>&1 | tee reports/ips-validation.txt
+
+      - name: Check network interfaces
+        run: |
+          docker compose exec -T monitor \
+            ip -4 addr show \
+            > reports/interfaces.txt
+
+      - name: Check routing
+        run: |
+          docker compose exec -T monitor \
+            ip route \
+            > reports/routing.txt
+
+      - name: Check forwarding
+        run: |
+          docker compose exec -T monitor \
+            cat /proc/sys/net/ipv4/ip_forward \
+            > reports/forwarding.txt
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ips-reports
+          path: reports/
+
+      - name: Stop environment
+        if: always()
+        run: docker compose down -v
