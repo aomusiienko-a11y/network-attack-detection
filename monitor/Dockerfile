@@ -1,4 +1,4 @@
- FROM ubuntu:24.04
+FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -22,7 +22,9 @@ RUN mkdir -p /logs/pcap \
 WORKDIR /scripts
 
 COPY setup_network.sh .
+COPY capture.sh .
+COPY analyze_traffic.sh .
 
-RUN chmod +x setup_network.sh
+RUN chmod +x /scripts/*.sh
 
 CMD ["sleep", "infinity"]
