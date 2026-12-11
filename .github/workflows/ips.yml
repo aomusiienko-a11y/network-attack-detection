@@ -18,36 +18,38 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Prepare directories
-        run: |
-          mkdir -p logs/suricata reports
+        run: mkdir -p logs/suricata reports
 
       - name: Start environment
         run: docker compose up -d --build
 
       - name: Validate IPS rules
         run: |
-          set -o pipefail
-
           docker compose exec -T monitor suricata \
             -T \
             -c /etc/suricata/suricata.yaml \
-            -S /lab/ips.rules \
-            2>&1 | tee reports/ips-validation.txt
+            -S /lab/ips.rules
 
-      - name: Check network interfaces
+      - name: Check IPS support
+        run: |
+          docker compose exec -T monitor \
+            suricata --build-info \
+            | tee reports/suricata-build.txt
+
+          docker compose exec -T monitor \
+            iptables -j NFQUEUE --help \
+            > reports/nfqueue.txt
+
+      - name: Check network configuration
         run: |
           docker compose exec -T monitor \
             ip -4 addr show \
             > reports/interfaces.txt
 
-      - name: Check routing
-        run: |
           docker compose exec -T monitor \
             ip route \
             > reports/routing.txt
 
-      - name: Check forwarding
-        run: |
           docker compose exec -T monitor \
             cat /proc/sys/net/ipv4/ip_forward \
             > reports/forwarding.txt
