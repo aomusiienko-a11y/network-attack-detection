@@ -1,0 +1,136 @@
+name: Advanced Detection Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+
+jobs:
+  advanced-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: mkdir -p logs/pcap logs/suricata reports
+
+      - name: Start environment
+        run: docker compose up -d --build
+
+      - name: Capture network traffic
+        run: |
+          INTERFACE=$(docker compose exec -T monitor \
+            ip -o -4 addr show | \
+            awk '$4 ~ /^172\.30\.20\.20\// {print $2}')
+
+          test -n "$INTERFACE"
+
+          docker compose exec -T -d monitor \
+            tcpdump -i "$INTERFACE" -y EN10MB \
+            -nn -U -s 0 \
+            -w /logs/pcap/advanced.pcap \
+            host 172.30.20.30
+
+          sleep 5
+
+      - name: Generate controlled laboratory traffic
+        run: |
+          docker compose exec -T monitor python3 - <<'PY' \
+            | tee reports/scenarios.txt
+          import urllib.request
+          import time
+
+          base = "http://172.30.20.30:8080"
+
+          scenarios = [
+              ("Normal traffic", "/", 1),
+              ("Repeated connections", "/", 12),
+              ("Repeated login requests", "/login", 7),
+              ("Administrative request", "/admin", 1)
+          ]
+
+          for name, path, count in scenarios:
+              print(f"Scenario: {name}")
+
+              for i in range(count):
+                  try:
+                      with urllib.request.urlopen(
+                          base + path, timeout=2
+                      ) as response:
+                          print(f"{i+1}: HTTP {response.status}")
+                  except Exception as error:
+                      print(f"{i+1}: {error}")
+
+                  time.sleep(0.2)
+
+              time.sleep(1)
+          PY
+
+      - name: Stop capture
+        run: |
+          sleep 2
+          docker compose exec -T monitor pkill -INT tcpdump
+          sleep 2
+
+          docker compose exec -T monitor \
+            tcpdump -nn -r /logs/pcap/advanced.pcap \
+            > reports/captured-packets.txt
+
+          cp logs/pcap/advanced.pcap reports/
+          test -s reports/captured-packets.txt
+
+      - name: Analyze traffic with Suricata
+        run: |
+          docker compose exec -T monitor suricata \
+            -r /logs/pcap/advanced.pcap \
+            -S /lab/advanced.rules \
+            -l /logs/suricata \
+            -k none
+
+          cp logs/suricata/eve.json reports/
+
+      - name: Verify all detection scenarios
+        run: |
+          for SID in 4000001 4000002 4000003; do
+            jq -s -e --argjson sid "$SID" \
+              'any(.[]; .alert.signature_id == $sid)' \
+              reports/eve.json
+
+            echo "Verified signature: $SID"
+          done
+
+      - name: Generate alert report
+        run: |
+          docker compose exec -T monitor \
+            python3 /lab/analyze_alerts.py \
+            > reports/alert-analysis.txt
+
+          jq -s '[.[] | select(.event_type == "alert")]
+            | group_by(.alert.signature_id)
+            | map({
+                signature: .[0].alert.signature,
+                sid: .[0].alert.signature_id,
+                count: length
+              })' reports/eve.json \
+            > reports/detection-summary.json
+
+      - name: Collect diagnostics
+        if: always()
+        run: cp -r logs/suricata reports/ || true
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: advanced-reports
+          path: reports/
+
+      - name: Stop environment
+        if: always()
+        run: docker compose down -v
