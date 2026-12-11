@@ -24,13 +24,12 @@ jobs:
       - name: Start environment
         run: docker compose up -d --build
 
-      - name: Capture traffic
+      -        - name: Capture traffic
         run: |
           docker compose exec -T -d monitor \
             tcpdump -i any -nn -U -s 0 \
-            -w /logs/pcap/detection.pcap \
-            'tcp port 8080'
-          sleep 3
+            -w /logs/pcap/detection.pcap
+          sleep 5
 
       - name: Generate test requests
         run: |
