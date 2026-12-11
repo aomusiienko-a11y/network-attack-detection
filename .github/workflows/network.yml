@@ -7,7 +7,8 @@ on:
 
 permissions:
   contents: read
-
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
 jobs:
   network-test:
     runs-on: ubuntu-latest
