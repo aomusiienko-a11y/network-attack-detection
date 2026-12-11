@@ -1,0 +1,133 @@
+name: Routing and NAT Verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+
+jobs:
+  nat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: mkdir -p logs/suricata reports
+
+      - name: Start environment
+        run: docker compose up -d --build
+
+      - name: Wait for target server
+        run: |
+          for attempt in $(seq 1 30); do
+            if docker compose exec -T monitor curl \
+              --silent --fail \
+              --connect-timeout 2 \
+              --max-time 5 \
+              http://172.30.20.30:8080/ \
+              > /dev/null
+            then
+              echo "Target is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose logs target
+          exit 1
+
+      - name: Configure routing
+        run: |
+          PID=$(docker inspect \
+            -f '{{.State.Pid}}' \
+            "$(docker compose ps -q attacker)")
+
+          sudo nsenter -t "$PID" -n \
+            ip route replace 172.30.20.0/24 \
+            via 172.30.10.20
+
+          docker compose exec -T monitor \
+            sysctl -w net.ipv4.ip_forward=1
+
+          sudo nsenter -t "$PID" -n ip route \
+            > reports/attacker-routes.txt
+
+          docker compose exec -T monitor ip route \
+            > reports/monitor-routes.txt
+
+      - name: Configure NAT
+        run: |
+          docker compose exec -T monitor \
+            iptables -t nat -A POSTROUTING \
+            -s 172.30.10.10 \
+            -d 172.30.20.30 \
+            -p tcp --dport 8080 \
+            -j SNAT --to-source 172.30.20.20
+
+          docker compose exec -T monitor \
+            iptables -I FORWARD \
+            -s 172.30.10.10 \
+            -d 172.30.20.30 \
+            -p tcp --dport 8080 \
+            -j ACCEPT
+
+          docker compose exec -T monitor \
+            iptables -I FORWARD \
+            -s 172.30.20.30 \
+            -d 172.30.10.10 \
+            -p tcp --sport 8080 \
+            -m conntrack \
+            --ctstate ESTABLISHED,RELATED \
+            -j ACCEPT
+
+      - name: Verify routed HTTP traffic
+        run: |
+          docker compose exec -T attacker \
+            python3 - <<'PY' | tee reports/connectivity.txt
+          import urllib.request
+
+          url = "http://172.30.20.30:8080/"
+
+          with urllib.request.urlopen(url, timeout=10) as response:
+              print("HTTP status:", response.status)
+              assert response.status == 200
+              print("Routing and NAT test passed")
+          PY
+
+      - name: Verify NAT counters
+        run: |
+          docker compose exec -T monitor \
+            iptables -t nat -L POSTROUTING -n -v -x \
+            > reports/nat-rules.txt
+
+          cat reports/nat-rules.txt
+
+          awk '$3 == "SNAT" && $1 > 0 {found=1}
+            END {exit !found}' reports/nat-rules.txt
+
+          docker compose exec -T monitor \
+            iptables -L FORWARD -n -v \
+            > reports/forward-rules.txt
+
+      - name: Collect diagnostics
+        if: always()
+        run: |
+          docker compose ps -a > reports/containers.txt
+          docker compose logs target > reports/target.log 2>&1
+          docker compose logs monitor > reports/monitor.log 2>&1
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nat-reports
+          path: reports/
+
+      - name: Stop environment
+        if: always()
+        run: docker compose down -v
