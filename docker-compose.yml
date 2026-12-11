@@ -1,4 +1,4 @@
-services:
+ services:
   attacker:
     image: python:3.12-slim
     container_name: lab-attacker
@@ -16,11 +16,14 @@ services:
       - NET_RAW
     volumes:
       - ./logs:/logs
+      - ./monitor:/lab:ro
     networks:
       test_network:
         ipv4_address: 172.30.10.20
       target_network:
         ipv4_address: 172.30.20.20
+      logging_network:
+        ipv4_address: 172.30.30.20
 
   target:
     build: ./target
@@ -28,6 +31,34 @@ services:
     networks:
       target_network:
         ipv4_address: 172.30.20.30
+
+  loki:
+    image: grafana/loki:3.3.2
+    container_name: lab-loki
+    command: -config.file=/etc/loki/config.yml
+    volumes:
+      - ./siem/loki-config.yml:/etc/loki/config.yml:ro
+      - loki_data:/tmp/loki
+    networks:
+      logging_network:
+        ipv4_address: 172.30.30.30
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    container_name: lab-grafana
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?Required}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./siem/datasources.yml:/etc/grafana/provisioning/datasources/loki.yml:ro
+      - ./siem/dashboards.yml:/etc/grafana/provisioning/dashboards/default.yml:ro
+      - ./siem/dashboard.json:/var/lib/grafana/dashboards/network.json:ro
+    depends_on:
+      - loki
+    networks:
+      logging_network:
+        ipv4_address: 172.30.30.40
 
 networks:
   test_network:
@@ -43,3 +74,13 @@ networks:
     ipam:
       config:
         - subnet: 172.30.20.0/24
+
+  logging_network:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.30.0/24
+
+volumes:
+  loki_data:
