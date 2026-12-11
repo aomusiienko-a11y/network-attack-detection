@@ -1,4 +1,4 @@
- services:
+services:
   attacker:
     image: python:3.12-slim
     container_name: lab-attacker
@@ -35,7 +35,7 @@
   loki:
     image: grafana/loki:3.3.2
     container_name: lab-loki
-    command: -config.file=/etc/loki/config.yml
+    command: "-config.file=/etc/loki/config.yml"
     volumes:
       - ./siem/loki-config.yml:/etc/loki/config.yml:ro
       - loki_data:/tmp/loki
@@ -47,7 +47,7 @@
     image: grafana/grafana:11.4.0
     container_name: lab-grafana
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?Required}
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_PASSWORD:?Required}"
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
     volumes:
