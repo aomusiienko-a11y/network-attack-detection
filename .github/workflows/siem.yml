@@ -1,0 +1,69 @@
+name: SIEM Integration Tests
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+
+jobs:
+  siem-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: |
+          mkdir -p logs/suricata
+          mkdir -p reports
+
+      - name: Start services
+        run: docker compose up -d --build
+
+      - name: Check Loki
+        run: |
+          docker compose exec -T monitor curl \
+            --fail --retry 20 --retry-delay 3 \
+            --retry-all-errors --max-time 5 \
+            http://loki:3100/ready \
+            | tee reports/loki-status.txt
+
+      - name: Check Grafana
+        run: |
+          docker compose exec -T monitor curl \
+            --fail --retry 20 --retry-delay 3 \
+            --retry-all-errors --max-time 5 \
+            http://grafana:3000/api/health \
+            | tee reports/grafana-status.json
+
+      - name: Check dashboard
+        run: |
+          docker compose exec -T \
+            -e GRAFANA_PASSWORD monitor \
+            sh -c 'curl --fail -sS \
+            -u "admin:$GRAFANA_PASSWORD" \
+            http://grafana:3000/api/dashboards/uid/network-security' \
+            > reports/dashboard.json
+
+      - name: Save logs
+        if: always()
+        run: docker compose logs > reports/services.log
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: siem-reports
+          path: reports/
+
+      - name: Stop services
+        if: always()
+        run: docker compose down -v
