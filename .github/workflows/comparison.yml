@@ -23,6 +23,28 @@ jobs:
       - name: Start environment
         run: docker compose up -d --build
 
+      - name: Wait for target server
+        run: |
+          for attempt in $(seq 1 30); do
+            if docker compose exec -T monitor curl \
+              --silent --show-error --fail \
+              --connect-timeout 2 \
+              --max-time 5 \
+              http://172.30.20.30:8080/ \
+              > /dev/null
+            then
+              echo "Target server is ready"
+              exit 0
+            fi
+
+            echo "Waiting for target: attempt $attempt"
+            sleep 2
+          done
+
+          docker compose ps -a
+          docker compose logs target
+          exit 1
+
       - name: Measure performance without IPS
         run: |
           echo "mode,request,http_code,time_seconds" \
@@ -58,9 +80,12 @@ jobs:
               echo "IPS is ready"
               exit 0
             fi
-            sleep 1
+
+            echo "Waiting for IPS: attempt $attempt"
+            sleep 2
           done
 
+          cat logs/suricata/suricata.log || true
           exit 1
 
       - name: Enable IPS inspection
@@ -76,6 +101,13 @@ jobs:
             -p tcp -s 172.30.20.30 \
             --sport 8080 \
             -j NFQUEUE --queue-num 0
+
+      - name: Verify normal traffic with IPS
+        run: |
+          docker compose exec -T monitor curl \
+            --silent --show-error --fail \
+            --max-time 10 \
+            http://172.30.20.30:8080/
 
       - name: Measure performance with IPS
         run: |
@@ -127,6 +159,8 @@ jobs:
               f"Baseline median: {statistics.median(baseline)*1000:.3f} ms\n"
               f"IPS median: {statistics.median(ips)*1000:.3f} ms\n"
               f"Latency difference: {(p-b)*1000:.3f} ms\n"
+              f"Baseline maximum: {max(baseline)*1000:.3f} ms\n"
+              f"IPS maximum: {max(ips)*1000:.3f} ms\n"
               "Normal traffic success rate: 100%\n"
           )
 
@@ -139,6 +173,9 @@ jobs:
       - name: Collect diagnostics
         if: always()
         run: |
+          docker compose ps -a > reports/containers.txt
+          docker compose logs target > reports/target.log 2>&1
+          docker compose logs monitor > reports/monitor.log 2>&1
           cp -r logs/suricata reports/ || true
 
       - name: Upload reports
