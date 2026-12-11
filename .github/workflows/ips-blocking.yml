@@ -1,0 +1,112 @@
+name: IPS Blocking Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+
+jobs:
+  ips-blocking:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: mkdir -p logs/suricata reports
+
+      - name: Start environment
+        run: docker compose up -d --build
+
+      - name: Test before protection
+        run: |
+          docker compose exec -T monitor curl \
+            --fail --retry 5 --max-time 10 \
+            http://172.30.20.30:8080/security-test \
+            | tee reports/before-protection.txt
+
+      - name: Start Suricata IPS
+        run: |
+          docker compose exec -T -d monitor \
+            suricata \
+            -c /etc/suricata/suricata.yaml \
+            -S /lab/ips.rules \
+            -q 0 \
+            -k none \
+            -l /logs/suricata
+
+          sleep 10
+
+          docker compose exec -T monitor \
+            pgrep suricata
+
+      - name: Enable packet inspection
+        run: |
+          docker compose exec -T monitor \
+            iptables -I OUTPUT \
+            -p tcp -d 172.30.20.30 \
+            --dport 8080 \
+            -j NFQUEUE --queue-num 0
+
+          docker compose exec -T monitor \
+            iptables -I INPUT \
+            -p tcp -s 172.30.20.30 \
+            --sport 8080 \
+            -j NFQUEUE --queue-num 0
+
+      - name: Verify normal traffic
+        run: |
+          docker compose exec -T monitor curl \
+            --fail --max-time 10 \
+            http://172.30.20.30:8080/ \
+            | tee reports/normal-traffic.txt
+
+      - name: Verify blocked traffic
+        run: |
+          for attempt in 1 2; do
+            if docker compose exec -T monitor curl \
+              --max-time 5 \
+              http://172.30.20.30:8080/security-test
+            then
+              echo "FAIL: Request was not blocked"
+              exit 1
+            else
+              echo "Attempt $attempt: Request rejected" \
+                | tee -a reports/blocking-results.txt
+            fi
+          done
+
+      - name: Verify IPS alerts
+        run: |
+          sleep 3
+          cp logs/suricata/eve.json reports/
+
+          jq -s -e 'any(.[]; 
+            .alert.signature_id == 2000001 and
+            .alert.action == "blocked")' \
+            reports/eve.json
+
+      - name: Collect diagnostics
+        if: always()
+        run: |
+          docker compose exec -T monitor \
+            iptables -L -n -v \
+            > reports/firewall.txt || true
+
+          cp -r logs/suricata reports/ || true
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ips-blocking-reports
+          path: reports/
+
+      - name: Stop environment
+        if: always()
+        run: docker compose down -v
