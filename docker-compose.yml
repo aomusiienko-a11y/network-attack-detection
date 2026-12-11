@@ -35,6 +35,7 @@ services:
   loki:
     image: grafana/loki:3.3.2
     container_name: lab-loki
+    user: "0:0"
     command: "-config.file=/etc/loki/config.yml"
     volumes:
       - ./siem/loki-config.yml:/etc/loki/config.yml:ro
@@ -51,9 +52,9 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"
     volumes:
-      - ./siem/datasources.yml:/etc/grafana/provisioning/datasources/loki.yml:ro
-      - ./siem/dashboards.yml:/etc/grafana/provisioning/dashboards/default.yml:ro
-      - ./siem/dashboard.json:/var/lib/grafana/dashboards/network.json:ro
+      - ./siem/datasources.yml:/etc/grafana/provisioning/datasources/datasources.yml:ro
+      - ./siem/dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yml:ro
+      - ./siem/dashboard.json:/var/lib/grafana/dashboards/dashboard.json:ro
     depends_on:
       - loki
     networks:
