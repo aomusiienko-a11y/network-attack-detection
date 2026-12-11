@@ -1,0 +1,127 @@
+name: Final SIEM Integration Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+
+jobs:
+  final-siem:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: mkdir -p logs/pcap logs/suricata reports
+
+      - name: Start environment
+        run: docker compose up -d --build
+
+      - name: Wait for Loki
+        run: |
+          docker compose exec -T monitor curl \
+            --fail --retry 15 --retry-delay 2 \
+            http://172.30.30.30:3100/ready
+
+      - name: Capture network traffic
+        run: |
+          INTERFACE=$(docker compose exec -T monitor \
+            ip -o -4 addr show | \
+            awk '$4 ~ /^172\.30\.20\.20\// {print $2}')
+
+          test -n "$INTERFACE"
+
+          docker compose exec -T -d monitor \
+            tcpdump -i "$INTERFACE" -y EN10MB \
+            -nn -U -s 0 \
+            -w /logs/pcap/siem.pcap \
+            host 172.30.20.30
+
+          sleep 5
+
+      - name: Generate laboratory security events
+        run: |
+          docker compose exec -T monitor curl \
+            --fail http://172.30.20.30:8080/
+
+          docker compose exec -T monitor curl \
+            --fail http://172.30.20.30:8080/security-test
+
+          sleep 2
+
+          docker compose exec -T monitor pkill -INT tcpdump
+
+          sleep 2
+
+      - name: Detect security events
+        run: |
+          docker compose exec -T monitor suricata \
+            -r /logs/pcap/siem.pcap \
+            -S /lab/test.rules \
+            -l /logs/suricata \
+            -k none
+
+          cp logs/suricata/eve.json reports/
+          cp logs/pcap/siem.pcap reports/
+
+          jq -s -e 'any(.[];
+            .alert.signature_id == 1000010)' \
+            reports/eve.json
+
+      - name: Send real alerts to Loki
+        run: |
+          docker compose exec -T monitor \
+            python3 /lab/send_logs.py \
+            --file /logs/suricata/eve.json
+
+          sleep 5
+
+      - name: Verify centralized logs
+        run: |
+          docker compose exec -T monitor curl \
+            --fail -G \
+            http://172.30.30.30:3100/loki/api/v1/query_range \
+            --data-urlencode 'query={job="suricata"}' \
+            > reports/loki-results.json
+
+          jq -e '.data.result | length > 0' \
+            reports/loki-results.json
+
+          jq -e 'any(.data.result[].values[];
+            .[1] | fromjson |
+            .alert.signature_id == 1000010)' \
+            reports/loki-results.json
+
+      - name: Verify Grafana
+        run: |
+          docker compose exec -T monitor curl \
+            --fail \
+            http://172.30.30.40:3000/api/health \
+            > reports/grafana-health.json
+
+      - name: Generate alert analysis
+        run: |
+          docker compose exec -T monitor \
+            python3 /lab/analyze_alerts.py \
+            > reports/alert-analysis.txt
+
+      - name: Collect diagnostics
+        if: always()
+        run: cp -r logs/suricata reports/ || true
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-siem-reports
+          path: reports/
+
+      - name: Stop environment
+        if: always()
+        run: docker compose down -v
