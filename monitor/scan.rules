@@ -1,0 +1,1 @@
+alert tcp any any -> 172.30.20.30 any (msg:"LAB Possible TCP Port Scan"; flags:S; flow:stateless; detection_filter:track by_src,count 5,seconds 10; sid:3000001; rev:1; priority:2;)
