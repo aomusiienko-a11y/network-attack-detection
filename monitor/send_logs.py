@@ -1,6 +1,7 @@
 import json
 import os
 import time
+import argparse
 import requests
 from pathlib import Path
 
@@ -8,8 +9,6 @@ LOKI_URL = os.getenv(
     "LOKI_URL",
     "http://loki:3100/loki/api/v1/push"
 )
-
-LOG_FILE = Path("/logs/suricata/eve.json")
 
 
 def send_event(event):
@@ -26,7 +25,10 @@ def send_event(event):
                     ),
                     "action": alert.get(
                         "action", "unknown"
-                    )
+                    ),
+                    "synthetic": str(
+                        event.get("synthetic", False)
+                    ).lower()
                 },
                 "values": [
                     [
@@ -50,12 +52,22 @@ def send_event(event):
 
 
 def main():
-    if not LOG_FILE.exists():
-        raise SystemExit("Журнал Suricata не знайдено")
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--file",
+        default="/logs/suricata/eve.json"
+    )
+
+    args = parser.parse_args()
+    path = Path(args.file)
+
+    if not path.exists():
+        raise SystemExit("Журнал не знайдено")
 
     count = 0
 
-    with LOG_FILE.open(encoding="utf-8") as file:
+    with path.open(encoding="utf-8") as file:
         for line in file:
             try:
                 event = json.loads(line)
