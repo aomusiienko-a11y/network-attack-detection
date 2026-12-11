@@ -24,7 +24,7 @@ jobs:
       - name: Start environment
         run: docker compose up -d --build
 
-      -        - name: Capture traffic
+      - name: Capture traffic
         run: |
           docker compose exec -T -d monitor \
             tcpdump -i any -nn -U -s 0 \
@@ -43,8 +43,20 @@ jobs:
 
       - name: Stop capture
         run: |
-          docker compose exec -T monitor pkill -INT tcpdump
+          sleep 3
+
+          docker compose exec -T monitor \
+            pkill -INT tcpdump
+
           sleep 2
+
+          docker compose exec -T monitor \
+            tcpdump -nn -r /logs/pcap/detection.pcap \
+            > reports/captured-packets.txt
+
+          cp logs/pcap/detection.pcap reports/
+
+          test -s reports/captured-packets.txt
 
       - name: Analyze traffic with Suricata
         run: |
@@ -61,7 +73,6 @@ jobs:
             > reports/alert-analysis.txt
 
           cp logs/suricata/eve.json reports/
-          cp logs/pcap/detection.pcap reports/
 
       - name: Verify detection
         run: |
