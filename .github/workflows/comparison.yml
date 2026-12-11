@@ -1,0 +1,153 @@
+name: IDS and IPS Comparison
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+
+jobs:
+  comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: mkdir -p logs/suricata reports
+
+      - name: Start environment
+        run: docker compose up -d --build
+
+      - name: Measure performance without IPS
+        run: |
+          echo "mode,request,http_code,time_seconds" \
+            > reports/performance.csv
+
+          for i in $(seq 1 10); do
+            docker compose exec -T monitor curl \
+              --silent --show-error --fail \
+              --max-time 5 \
+              -o /dev/null \
+              -w "baseline,$i,%{http_code},%{time_total}\n" \
+              http://172.30.20.30:8080/ \
+              >> reports/performance.csv
+          done
+
+      - name: Start IPS
+        run: |
+          docker compose exec -T -d monitor \
+            suricata \
+            -c /etc/suricata/suricata.yaml \
+            -S /lab/ips.rules \
+            -q 0 \
+            -k none \
+            -l /logs/suricata
+
+          for attempt in $(seq 1 30); do
+            if grep -q "Engine started" \
+              logs/suricata/suricata.log 2>/dev/null \
+              && docker compose exec -T monitor \
+              cat /proc/net/netfilter/nfnetlink_queue \
+              | grep -Eq '^[[:space:]]*0[[:space:]]'
+            then
+              echo "IPS is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+
+          exit 1
+
+      - name: Enable IPS inspection
+        run: |
+          docker compose exec -T monitor \
+            iptables -I OUTPUT \
+            -p tcp -d 172.30.20.30 \
+            --dport 8080 \
+            -j NFQUEUE --queue-num 0
+
+          docker compose exec -T monitor \
+            iptables -I INPUT \
+            -p tcp -s 172.30.20.30 \
+            --sport 8080 \
+            -j NFQUEUE --queue-num 0
+
+      - name: Measure performance with IPS
+        run: |
+          for i in $(seq 1 10); do
+            docker compose exec -T monitor curl \
+              --silent --show-error --fail \
+              --max-time 5 \
+              -o /dev/null \
+              -w "ips,$i,%{http_code},%{time_total}\n" \
+              http://172.30.20.30:8080/ \
+              >> reports/performance.csv
+          done
+
+      - name: Generate comparison report
+        run: |
+          python3 - <<'PY'
+          import csv
+          import statistics
+
+          with open("reports/performance.csv") as file:
+              rows = list(csv.DictReader(file))
+
+          baseline = [
+              float(r["time_seconds"])
+              for r in rows
+              if r["mode"] == "baseline"
+          ]
+
+          ips = [
+              float(r["time_seconds"])
+              for r in rows
+              if r["mode"] == "ips"
+          ]
+
+          assert len(baseline) == 10
+          assert len(ips) == 10
+          assert all(r["http_code"] == "200" for r in rows)
+
+          b = statistics.mean(baseline)
+          p = statistics.mean(ips)
+
+          report = (
+              "PERFORMANCE COMPARISON\n"
+              "======================\n"
+              f"Baseline requests: {len(baseline)}\n"
+              f"IPS requests: {len(ips)}\n"
+              f"Baseline mean: {b*1000:.3f} ms\n"
+              f"IPS mean: {p*1000:.3f} ms\n"
+              f"Baseline median: {statistics.median(baseline)*1000:.3f} ms\n"
+              f"IPS median: {statistics.median(ips)*1000:.3f} ms\n"
+              f"Latency difference: {(p-b)*1000:.3f} ms\n"
+              "Normal traffic success rate: 100%\n"
+          )
+
+          print(report)
+
+          with open("reports/comparison.txt", "w") as file:
+              file.write(report)
+          PY
+
+      - name: Collect diagnostics
+        if: always()
+        run: |
+          cp -r logs/suricata reports/ || true
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comparison-reports
+          path: reports/
+
+      - name: Stop environment
+        if: always()
+        run: docker compose down -v
