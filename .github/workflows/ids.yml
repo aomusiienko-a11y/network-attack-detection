@@ -1,0 +1,57 @@
+name: IDS Configuration Tests
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ids-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: |
+          mkdir -p logs/suricata
+          mkdir -p reports
+
+      - name: Build monitoring container
+        run: docker compose build monitor
+
+      - name: Start containers
+        run: docker compose up -d
+
+      - name: Copy IDS rules
+        run: |
+          docker compose cp monitor/local.rules monitor:/scripts/local.rules
+
+      - name: Validate Suricata rules
+        run: |
+          set -o pipefail
+          docker compose exec -T monitor suricata \
+            -T \
+            -c /etc/suricata/suricata.yaml \
+            -S /scripts/local.rules \
+            -l /logs/suricata \
+            2>&1 | tee reports/ids-validation.txt
+
+      - name: Save rules
+        run: cp monitor/local.rules reports/
+
+      - name: Upload IDS reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ids-reports
+          path: reports/
+
+      - name: Stop containers
+        if: always()
+        run: docker compose down -v
