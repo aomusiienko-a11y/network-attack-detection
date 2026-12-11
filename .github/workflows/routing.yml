@@ -1,0 +1,94 @@
+name: Network Routing Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAFANA_PASSWORD: ${{ secrets.GRAFANA_PASSWORD }}
+
+jobs:
+  routing-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare directories
+        run: mkdir -p reports logs/suricata
+
+      - name: Start environment
+        run: docker compose up -d --build
+
+      - name: Verify containers
+        run: |
+          docker compose ps | tee reports/containers.txt
+
+      - name: Verify network configuration
+        run: |
+          docker compose exec -T monitor ip -4 addr show \
+            | tee reports/interfaces.txt
+
+          docker compose exec -T monitor ip route \
+            | tee reports/routes.txt
+
+      - name: Verify attacker to monitor connectivity
+        run: |
+          docker compose exec -T -d monitor \
+            python3 -m http.server 9090 --bind 172.30.10.20
+
+          sleep 3
+
+          docker compose exec -T attacker python3 -c \
+            "import urllib.request; print(urllib.request.urlopen('http://172.30.10.20:9090', timeout=5).status)" \
+            | tee reports/attacker-monitor.txt
+
+      - name: Verify monitor to target connectivity
+        run: |
+          docker compose exec -T monitor curl \
+            --fail --retry 5 --max-time 10 \
+            http://172.30.20.30:8080/ \
+            | tee reports/monitor-target.txt
+
+      - name: Verify network isolation
+        run: |
+          docker compose exec -T attacker python3 - <<'PY' \
+            | tee reports/isolation.txt
+          import socket
+
+          try:
+              connection = socket.create_connection(
+                  ("172.30.20.30", 8080), timeout=3
+              )
+          except OSError as error:
+              print("Direct connection unavailable:", error)
+          else:
+              connection.close()
+              raise SystemExit("FAIL: Direct connection available")
+          PY
+
+      - name: Verify monitoring network
+        run: |
+          docker compose exec -T monitor curl \
+            --fail --retry 10 --retry-delay 2 \
+            http://172.30.30.30:3100/ready \
+            | tee reports/loki-status.txt
+
+          docker compose exec -T monitor curl \
+            --fail --retry 10 --retry-delay 2 \
+            http://172.30.30.40:3000/api/health \
+            | tee reports/grafana-status.txt
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: routing-reports
+          path: reports/
+
+      - name: Stop environment
+        if: always()
+        run: docker compose down -v
