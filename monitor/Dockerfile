@@ -1,4 +1,4 @@
-FROM ubuntu:24.04
+ FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -8,6 +8,7 @@ RUN apt-get update && apt-get install -y \
     iproute2 \
     iptables \
     iputils-ping \
+    procps \
     python3 \
     python3-requests \
     curl \
@@ -19,5 +20,9 @@ RUN mkdir -p /logs/pcap \
     /scripts
 
 WORKDIR /scripts
+
+COPY setup_network.sh .
+
+RUN chmod +x setup_network.sh
 
 CMD ["sleep", "infinity"]
